@@ -8,7 +8,8 @@
 # record by record and value by value:
 #
 # * A value that the released gem outputs as it is in the input (raw) may be
-#   masked or null with this repository: that fixes a leak.
+#   masked or null with this repository: that fixes a leak. A Hash or an
+#   Array is raw only if each value in it is raw.
 # * Any other value must be the same: a value that the released gem masked
 #   must not become raw, null or another digest.
 # * Each record that the released gem outputs must be output once, with the
@@ -318,6 +319,22 @@ def short(v)
   v.equal?(MISSING) ? "(missing)" : v.inspect[0, 80]
 end
 
+# Whether before is raw (raw?) as a whole: a Hash or an Array is raw only if
+# each value in it is raw, so that a Hash that holds a raw value and a digest
+# does not become null or another value. Where before has another shape than
+# the input, it is compared with raw?.
+def all_raw?(input, before)
+  return false if input.equal?(MISSING)
+  return true if same?(input, before, true)
+  if before.is_a?(Hash) && input.is_a?(Hash)
+    before.all? { |k, v| input.key?(k) && all_raw?(input[k], v) }
+  elsif before.is_a?(Array) && input.is_a?(Array) && before.size == input.size
+    before.each_index.all? { |i| all_raw?(input[i], before[i]) }
+  else
+    raw?(input, before)
+  end
+end
+
 # Compares the values at path. Adds a problem for a change that is not
 # allowed, and counts each allowed change in changes.
 def compare(input, before, after, path, problems, changes)
@@ -344,7 +361,7 @@ def compare(input, before, after, path, problems, changes)
   end
   allowed = nil
   kind =
-    if raw?(input, before)
+    if all_raw?(input, before)
       if after.nil? then allowed = "raw -> null"
       elsif after.equal?(MISSING) then "raw -> removed"
       elsif raw?(input, after) then "raw -> another raw"
