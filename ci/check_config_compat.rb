@@ -279,9 +279,11 @@ end
 # Whether out still shows the input value (see RAW_MIN_BYTES): the same
 # value, the same bytes in another encoding, to_s or inspect of the input,
 # the input after scrub, the same address written by IPAddr#to_s, or a value
-# with a String that contains a String of the input of RAW_MIN_BYTES or
-# more, as it is or after scrub, unless that String is a digest (DIGEST). So
-# a mask that returns v.to_s for a value that it cannot mask, or
+# with a String that is or contains a String of the input of RAW_MIN_BYTES
+# or more, as it is or after scrub. A String of the input is not looked for
+# inside a digest (DIGEST), but a String that is the same as a String of the
+# input is raw even if it looks like a digest, such as a session ID of 32 hex
+# digits. So a mask that returns v.to_s for a value that it cannot mask, or
 # "::ffff:10.1.2.3" for "10.1.2.3", does not mask.
 def raw?(input, out)
   return false if input.equal?(MISSING) || out.equal?(MISSING)
@@ -294,6 +296,7 @@ def raw?(input, out)
     return true if forms.any? { |f| f.b == out.b }
   end
   parts = strings_in(input).flat_map { |s| [s.b, s.scrub.b] }.select { |s| s.bytesize >= RAW_MIN_BYTES }.uniq
+  return true if parts.any? { |part| outs.include?(part) }
   texts = outs.reject { |o| o.match?(DIGEST) }
   return true if parts.any? { |part| texts.any? { |o| o.include?(part) } }
   return false unless input.is_a?(String) && out.is_a?(String) && !input.include?("/")
