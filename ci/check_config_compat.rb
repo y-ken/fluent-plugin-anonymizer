@@ -444,11 +444,8 @@ def compare_results(records, before, after)
     problems << "record #{i}: the tag #{btag.inspect} became #{atag.inspect}" unless btag == atag
     compare(records[i], brecord, arecord, ["record #{i}"], problems, changes)
   end
-  new_records = (after[:outputs].keys - before[:outputs].keys).sort
-  new_records.reject { |i| i.between?(0, records.size - 1) }.each do |i|
-    problems << "record #{i} is output, but there is no record #{i} in the input"
-  end
-  new_records.select! { |i| i.between?(0, records.size - 1) }
+  new_records, unknown = (after[:outputs].keys - before[:outputs].keys).sort.partition { |i| i.between?(0, records.size - 1) }
+  unknown.each { |i| problems << "record #{i} is output, but there is no record #{i} in the input" }
   unless new_records.empty?
     masked = {}
     before[:outputs].each { |i, (_, record)| masked_paths(records[i], record, masked) }
@@ -564,8 +561,8 @@ end
 
 def write_baseline(file, released, fluentd, results)
   rubies = results.values.map { |r| r[:ruby] }.compact.uniq
+  # check_ruby has stopped the check if a run says another Ruby.
   abort "no run of #{released} says the Ruby that Fluentd ran on" if rubies.empty?
-  abort "the runs of #{released} ran on Ruby #{rubies.join(', ')}" if rubies.size > 1
   data = {
     "comment" => "The output of fluent-plugin-anonymizer #{released} for each configuration in test/compat/configs. " \
                  "Written by: ruby ci/check_config_compat.rb --write-baseline #{file} #{released}",
