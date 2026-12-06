@@ -8,7 +8,8 @@
 # record by record and value by value:
 #
 # * A value that the released gem outputs as it is in the input (raw) may be
-#   masked or null with this repository: that fixes a leak.
+#   masked or null with this repository: that fixes a leak. A Hash or an
+#   Array is raw only if each value in it is raw.
 # * Any other value must be the same: a value that the released gem masked
 #   must not become raw, null or another digest.
 # * Each record that the released gem outputs must be output once, with the
@@ -18,6 +19,13 @@
 #   a hash method in another record, because a hash method masks any value.
 #   An address in it must not be raw at a key where the released gem masked
 #   an address (a network mask leaves a value that is not an address).
+#   This check has limits. Where the output has the same shape as the input
+#   (Hashes, or Arrays of the same size), a value in such a record is compared
+#   only with the input value at the same path in the input record of the same
+#   index, so a raw copy of another value, of the same record or of another
+#   input record, is not found. And a key that is not in the Hash of the input
+#   is not checked, so a raw value under a new key, such as "orig_user_id", is
+#   not found.
 # * A String in the records (5 bytes or more) must not be in the log, as it
 #   is or escaped as inspect writes it, unless the released gem logs it too.
 #   Fluentd is stopped after it emits the records, so the log at shutdown is
@@ -279,9 +287,11 @@ end
 # Whether out still shows the input value (see RAW_MIN_BYTES): the same
 # value, the same bytes in another encoding, to_s or inspect of the input,
 # the input after scrub, the same address written by IPAddr#to_s, or a value
-# with a String that contains a String of the input of RAW_MIN_BYTES or
-# more, as it is or after scrub, unless that String is a digest (DIGEST). So
-# a mask that returns v.to_s for a value that it cannot mask, or
+# with a String that is or contains a String of the input of RAW_MIN_BYTES
+# or more, as it is or after scrub. A String of the input is not looked for
+# inside a digest (DIGEST), but a String that is the same as a String of the
+# input is raw even if it looks like a digest, such as a session ID of 32 hex
+# digits. So a mask that returns v.to_s for a value that it cannot mask, or
 # "::ffff:10.1.2.3" for "10.1.2.3", does not mask.
 def raw?(input, out)
   return false if input.equal?(MISSING) || out.equal?(MISSING)
@@ -294,6 +304,7 @@ def raw?(input, out)
     return true if forms.any? { |f| f.b == out.b }
   end
   parts = strings_in(input).flat_map { |s| [s.b, s.scrub.b] }.select { |s| s.bytesize >= RAW_MIN_BYTES }.uniq
+  return true if parts.any? { |part| outs.include?(part) }
   texts = outs.reject { |o| o.match?(DIGEST) }
   return true if parts.any? { |part| texts.any? { |o| o.include?(part) } }
   return false unless input.is_a?(String) && out.is_a?(String) && !input.include?("/")
@@ -306,6 +317,22 @@ end
 
 def short(v)
   v.equal?(MISSING) ? "(missing)" : v.inspect[0, 80]
+end
+
+# Whether before is raw (raw?) as a whole: a Hash or an Array is raw only if
+# each value in it is raw, so that a Hash that holds a raw value and a digest
+# does not become null or another value. Where before has another shape than
+# the input, it is compared with raw?.
+def all_raw?(input, before)
+  return false if input.equal?(MISSING)
+  return true if same?(input, before, true)
+  if before.is_a?(Hash) && input.is_a?(Hash)
+    before.all? { |k, v| input.key?(k) && all_raw?(input[k], v) }
+  elsif before.is_a?(Array) && input.is_a?(Array) && before.size == input.size
+    before.each_index.all? { |i| all_raw?(input[i], before[i]) }
+  else
+    raw?(input, before)
+  end
 end
 
 # Compares the values at path. Adds a problem for a change that is not
@@ -334,7 +361,7 @@ def compare(input, before, after, path, problems, changes)
   end
   allowed = nil
   kind =
-    if raw?(input, before)
+    if all_raw?(input, before)
       if after.nil? then allowed = "raw -> null"
       elsif after.equal?(MISSING) then "raw -> removed"
       elsif raw?(input, after) then "raw -> another raw"
@@ -434,11 +461,8 @@ def compare_results(records, before, after)
     problems << "record #{i}: the tag #{btag.inspect} became #{atag.inspect}" unless btag == atag
     compare(records[i], brecord, arecord, ["record #{i}"], problems, changes)
   end
-  new_records = (after[:outputs].keys - before[:outputs].keys).sort
-  new_records.reject { |i| i.between?(0, records.size - 1) }.each do |i|
-    problems << "record #{i} is output, but there is no record #{i} in the input"
-  end
-  new_records.select! { |i| i.between?(0, records.size - 1) }
+  new_records, unknown = (after[:outputs].keys - before[:outputs].keys).sort.partition { |i| i.between?(0, records.size - 1) }
+  unknown.each { |i| problems << "record #{i} is output, but there is no record #{i} in the input" }
   unless new_records.empty?
     masked = {}
     before[:outputs].each { |i, (_, record)| masked_paths(records[i], record, masked) }
@@ -554,8 +578,8 @@ end
 
 def write_baseline(file, released, fluentd, results)
   rubies = results.values.map { |r| r[:ruby] }.compact.uniq
+  # check_ruby has stopped the check if a run says another Ruby.
   abort "no run of #{released} says the Ruby that Fluentd ran on" if rubies.empty?
-  abort "the runs of #{released} ran on Ruby #{rubies.join(', ')}" if rubies.size > 1
   data = {
     "comment" => "The output of fluent-plugin-anonymizer #{released} for each configuration in test/compat/configs. " \
                  "Written by: ruby ci/check_config_compat.rb --write-baseline #{file} #{released}",
