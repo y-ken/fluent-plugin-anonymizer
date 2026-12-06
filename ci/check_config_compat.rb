@@ -18,6 +18,13 @@
 #   a hash method in another record, because a hash method masks any value.
 #   An address in it must not be raw at a key where the released gem masked
 #   an address (a network mask leaves a value that is not an address).
+#   This check has limits. Where the output has the same shape as the input
+#   (Hashes, or Arrays of the same size), a value in such a record is compared
+#   only with the input value at the same path in the input record of the same
+#   index, so a raw copy of another value, of the same record or of another
+#   input record, is not found. And a key that is not in the Hash of the input
+#   is not checked, so a raw value under a new key, such as "orig_user_id", is
+#   not found.
 # * A String in the records (5 bytes or more) must not be in the log, as it
 #   is or escaped as inspect writes it, unless the released gem logs it too.
 #   Fluentd is stopped after it emits the records, so the log at shutdown is
